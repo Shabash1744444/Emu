@@ -28,7 +28,7 @@ jobs:
           bt="$sdk/build-tools/35.0.0"
           jar="$sdk/platforms/android-35/android.jar"
           mkdir -p classes dex dist
-          javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$jar" -d classes src/MainActivity.java
+          javac -encoding UTF-8 --release 8 -classpath "$jar" -d classes src/MainActivity.java
           jar cf classes.jar -C classes .
           "$bt/d8" --lib "$jar" --min-api 23 --output dex classes.jar
           "$bt/aapt" package -f -M AndroidManifest.xml -I "$jar" -F unsigned.apk
