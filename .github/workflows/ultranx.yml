@@ -1,0 +1,23 @@
+name: Obtain verified UltraNX base
+on:
+  push:
+    branches: [flashcheck-android]
+    paths: ['.github/workflows/ultranx.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  base:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch pinned original release and validate
+        run: |
+          set -euxo pipefail
+          curl --fail --location --retry 3 'https://github.com/Ultra-NX/UltraNX/releases/download/3.1-R3/Ultra.zip' -o Ultra.zip
+          echo '5fb793d02795f2cb4f5092d0edd6733cb22ee64f9c85c79757c9723acbea5415  Ultra.zip' | sha256sum -c -
+          unzip -t Ultra.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UltraNX-3.1-R3-verified-original
+          path: Ultra.zip
+          compression-level: 0
