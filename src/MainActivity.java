@@ -25,7 +25,7 @@ public class MainActivity extends Activity {
   super.onCreate(b); usb=(UsbManager)getSystemService(USB_SERVICE);
   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
   LinearLayout root=new LinearLayout(this); root.setOrientation(1); root.setPadding(24,24,24,24);
-  TextView title=new TextView(this); title.setText("FlashCheck OTG 0.1"); title.setTextSize(25); root.addView(title);
+  TextView title=new TextView(this); title.setText("FlashCheck OTG 0.2"); title.setTextSize(25); root.addView(title);
   TextView note=new TextView(this); note.setText("Быстрая выборочная проверка microSD и USB-флешек. Перед тестом сохраните данные и извлеките накопитель через настройки Android, не отключая OTG. Тест разрушительный."); root.addView(note);
   refresh=new Button(this); refresh.setText("Найти USB-накопители"); refresh.setOnClickListener(v->scan()); root.addView(refresh);
   list=new LinearLayout(this); list.setOrientation(1); root.addView(list);
@@ -51,8 +51,22 @@ public class MainActivity extends Activity {
  void start(UsbDevice d){if(busy)return; busy=true; refresh.setEnabled(false); for(int i=0;i<list.getChildCount();i++)list.getChildAt(i).setEnabled(false);
   new Thread(()->{try(Bot bot=new Bot(usb,d)){runProbe(bot);}catch(Exception e){say("Тест прерван: "+e.getMessage()+"\nЁмкость не установлена. Записанные блоки могли повредить данные.");}finally{runOnUiThread(()->{busy=false;refresh.setEnabled(true);for(int i=0;i<list.getChildCount();i++)list.getChildAt(i).setEnabled(true);});}}).start();
  }
- static byte[] pattern(long seed,long lba,int bytes){byte[] b=new byte[bytes];new Random(seed^Long.rotateLeft(lba*0x9E3779B97F4A7C15L,23)).nextBytes(b);return b;}
+ static byte[] pattern(long seed,long lba,int bytes){byte[] b=new byte[bytes];new Random(seed^Long.rotateLeft(lba*0x9E3779B97F4A7C15L,23)).nextBytes(b);ByteBuffer.wrap(b).putLong(lba).putLong(seed);return b;}
  static String gb(long b){return String.format(Locale.US,"%.2f ГБ / %.2f ГиБ",b/1e9,b/1073741824.0);}
+ static long gcd(long a,long b){while(b!=0){long t=a%b;a=b;b=t;}return Math.abs(a);}
+ String flush(Bot bot)throws IOException{
+  try{bot.cmd(new byte[]{0x35,0,0,0,0,0,0,0,0,0},new byte[0],false);return "Сброс кэша: OK.";}
+  catch(ScsiFailure e){
+   String sense;
+   try{byte[] b=bot.cmd(new byte[]{3,0,0,0,18,0},new byte[18],true);
+    int response=b[0]&127;int key=(response==0x72||response==0x73)?b[1]&15:b[2]&15;
+    int asc=(response==0x72||response==0x73)?b[2]&255:b[12]&255;
+    int ascq=(response==0x72||response==0x73)?b[3]&255:b[13]&255;
+    sense=String.format(Locale.US,"sense %02x/%02x/%02x",key,asc,ascq);
+   }catch(ScsiFailure se){sense="REQUEST SENSE отклонён";}
+   return "Сброс кэша 0x35 отклонён ("+sense+"). Проверка чтения продолжена; сохранность после отключения питания не подтверждена.";
+  }
+ }
  void runProbe(Bot bot)throws Exception{
   byte[] cap=bot.cmd(new byte[]{0x25,0,0,0,0,0,0,0,0,0},new byte[8],true);
   ByteBuffer bb=ByteBuffer.wrap(cap).order(ByteOrder.BIG_ENDIAN); long last=Integer.toUnsignedLong(bb.getInt());int sector=bb.getInt();
@@ -64,16 +78,43 @@ public class MainActivity extends Activity {
   points.add(end-(end%blocks)); points.add((long)blocks);
   for(long bytes=1L<<30;bytes<size;bytes*=2){long p=(bytes/sector/blocks)*blocks;if(p<=end)points.add(p);if(p>=blocks)points.add(p-blocks);if(bytes>Long.MAX_VALUE/2)break;}
   for(int n:new int[]{8,16,24,32,48,64,96,128,256,512}){long p=((n*1000000000L)/sector/blocks)*blocks;if(p<=end)points.add(p);if(p>=blocks&&p-blocks<=end)points.add(p-blocks);}
+  // Probe common real flash capacities, including decimal and binary boundaries.
+  for(int n:new int[]{8,16,24,32,40,48,56,60,64,96,128,256,512}){
+   for(long center:new long[]{n*1000000000L,n*1073741824L}){
+    for(int delta=-16;delta<=16;delta++){
+     long addr=center+delta*1048576L;
+     if(addr>=0){long p=(addr/sector/blocks)*blocks;if(p<=end)points.add(p);}
+    }
+   }
+  }
   long seed=new SecureRandom().nextLong();int i=0; say("Заявлено: "+gb(size)+"\nКонтрольных блоков: "+points.size()+"\nЗапись…");
   for(long p:points.descendingSet()){bot.rw(p,blocks,pattern(seed,p,blocks*sector),false);if(++i%16==0)say("Заявлено: "+gb(size)+"\nЗапись: "+i+" / "+points.size());}
-  // Require an explicit cache flush before verification; do not report success on failure.
-  bot.cmd(new byte[]{0x35,0,0,0,0,0,0,0,0,0},new byte[0],false);
-  int bad=0,good=0;long firstBad=-1;StringBuilder detail=new StringBuilder();i=0;
-  for(long p:points){byte[] got=bot.rw(p,blocks,new byte[blocks*sector],true);if(Arrays.equals(got,pattern(seed,p,blocks*sector)))good++;else{bad++;if(firstBad<0)firstBad=p;if(bad<=8)detail.append("\nНесовпадение: ").append(gb(p*sector));}if(++i%16==0)say("Проверка: "+i+" / "+points.size()+"\nОшибок данных: "+bad);}
-  String s="Заявлено: "+gb(size)+"\nКонтрольных блоков: "+points.size()+"\nСовпало: "+good+"\nНе совпало: "+bad;
-  if(bad>0)s+="\nОБНАРУЖЕНО ПОВРЕЖДЕНИЕ ИЛИ ПОДДЕЛЬНАЯ ЁМКОСТЬ.\nПервый несовпавший адрес: "+gb(firstBad*sector)+" (не обязательно реальная ёмкость)."+detail;
-  else s+="\nВыборочная проверка пройдена. Подлинность всей ёмкости НЕ доказана: требуется полный тест.";
+  String flushResult=flush(bot);
+  int bad=0,good=0,aliases=0,goodAfterBad=0;long firstBad=-1,lastGoodBefore=-1,period=0;StringBuilder detail=new StringBuilder();i=0;
+  for(long p:points){
+   byte[] got=bot.rw(p,blocks,new byte[blocks*sector],true);
+   if(Arrays.equals(got,pattern(seed,p,blocks*sector))){good++;if(firstBad<0)lastGoodBefore=p;else goodAfterBad++;}
+   else{
+    bad++;if(firstBad<0)firstBad=p;
+    ByteBuffer h=ByteBuffer.wrap(got);long other=h.getLong(),cookie=h.getLong();
+    boolean alias=cookie==seed&&other!=p&&points.contains(other)&&Arrays.equals(got,pattern(seed,other,blocks*sector));
+    if(alias){aliases++;period=gcd(period,Math.abs(p-other));}
+    if(bad<=12)detail.append("\n").append(gb(p*sector)).append(alias?" → данные адреса "+gb(other*sector):" → повреждение/пустой блок");
+   }
+   if(++i%16==0)say("Проверка: "+i+" / "+points.size()+"\nОшибок данных: "+bad);
+  }
+  String s="Заявлено: "+gb(size)+"\nКонтрольных блоков: "+points.size()+"\nСовпало: "+good+"\nНе совпало: "+bad+"\n"+flushResult;
+  if(bad>0){
+   s+="\n\nОБНАРУЖЕНО ПОВРЕЖДЕНИЕ ИЛИ ПОДДЕЛЬНАЯ ЁМКОСТЬ.";
+   if(aliases>0)s+="\nПеренаправленные адреса: "+aliases+"\nПредполагаемый период зеркалирования: "+gb(period*sector)+" (не гарантированная ёмкость).";
+   if(lastGoodBefore>=0&&goodAfterBad==0)s+="\nГраница корректных проб: "+gb(lastGoodBefore*sector)+" — "+gb(firstBad*sector)+".";
+   else s+="\nПервый несовпавший адрес: "+gb(firstBad*sector)+".";
+   s+=detail;
+  }else s+="\nВыборочная проверка пройдена. Подлинность всей ёмкости НЕ доказана: требуется полный тест.";
   say(s+"\n\nТестовые записи не восстановлены. Переподключите и отформатируйте карту перед использованием.");
+ }
+ static class ScsiFailure extends IOException{
+  ScsiFailure(int op,int res){super("SCSI 0x"+Integer.toHexString(op)+" status 1 residue "+res);}
  }
  static class Bot implements AutoCloseable{
   UsbDeviceConnection conn;UsbInterface iface;UsbEndpoint in,out;int tag=1;
@@ -93,7 +134,9 @@ public class MainActivity extends Activity {
    send(out,h.array());if(data.length>0)send(read?in:out,data);
    byte[] csw=new byte[13];send(in,csw);ByteBuffer b=ByteBuffer.wrap(csw).order(ByteOrder.LITTLE_ENDIAN);
    int sig=b.getInt(),rt=b.getInt(),res=b.getInt(),st=b.get()&255;
-   if(sig!=0x53425355||rt!=t||res!=0||st!=0)throw new IOException("SCSI 0x"+Integer.toHexString(cdb[0]&255)+" status "+st+" residue "+res);
+   if(sig!=0x53425355||rt!=t)throw new IOException("Неверный USB BOT CSW");
+   if(st==1)throw new ScsiFailure(cdb[0]&255,res);
+   if(res!=0||st!=0)throw new IOException("SCSI 0x"+Integer.toHexString(cdb[0]&255)+" status "+st+" residue "+res);
    return data;
   }
   byte[] rw(long p,int n,byte[] b,boolean read)throws IOException{
