@@ -31,7 +31,15 @@ jobs:
           touch fixture/empty.txt
           (cd fixture && zip -qr ../fixture.zip .)
           javac -encoding UTF-8 -d testclasses src/Fat32.java
-          java -cp testclasses ru.flashcheck.otg.Fat32 test.img fixture.zip 15 5
+          printf 'original' > original.nro
+          printf 'test variant' > variant.nro
+          java -cp testclasses ru.flashcheck.otg.Fat32 test.img fixture.zip 15 5 original.nro variant.nro
+          mcopy -i test.img@@16777216 '::/switch/MarathonRecomp/MarathonRecomp.nro' orig-out.nro
+          mcopy -i test.img@@16777216 '::/switch/MarathonRecomp/MarathonRecomp1.nro' patch-out.nro
+          mcopy -i test.img@@16777216 '::/switch/MarathonRecomp/assets/test.bin' asset-out.bin
+          cmp original.nro orig-out.nro
+          cmp variant.nro patch-out.nro
+          cmp original.nro asset-out.bin
           python3 -c 'import struct; b=open("test.img","rb").read(512); assert b[450]==12 and b[466]==224; print(struct.unpack_from("<II",b,454),struct.unpack_from("<II",b,470))'
           mdir -i test.img@@16777216 ::
           mcopy -i test.img@@16777216 '::/Long file name.txt' extracted.txt

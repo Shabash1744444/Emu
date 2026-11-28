@@ -10,6 +10,8 @@ public final class Fat32 {
  public interface Disk {void write(long lba,byte[] b)throws IOException;byte[] read(long lba,int sectors)throws IOException;}
  public interface Status{void say(String s);}
  public interface Flush{String flush()throws IOException;}
+ public interface Source{InputStream open()throws IOException;}
+ public static class Extra{final String path;final long size;final Source source;public Extra(String p,long s,Source x){path=p;size=s;source=x;}}
  static final long G=1073741824L;static final int SECTOR=512, CHUNK=128*1024;
  static final int EOC=0x0FFFFFFF;
  static long ceil(long a,long b){return (a+b-1)/b;}
@@ -20,11 +22,12 @@ public final class Fat32 {
  static byte[] digest(byte[] b)throws IOException{try{return MessageDigest.getInstance("SHA-256").digest(b);}catch(NoSuchAlgorithmException e){throw new IOException(e);}}
  public static int autoRawGiB(long sectors,boolean suspect){long bytes=sectors*512;if(suspect||bytes<24*G)return 0;if(bytes<48*G)return 8;if(bytes<192*G)return 12;return 30;}
  static class Node{
-  String name;boolean dir;ZipEntry zip;byte[] generated;long size;int first,clusters;byte[] shortName;Node parent;
+  String name;boolean dir;ZipEntry zip;Source source;byte[] generated;long size;int first,clusters;byte[] shortName;Node parent;
   TreeMap<String,Node> children=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
   Node(String n,boolean d,Node p){name=n;dir=d;parent=p;}
  }
- static Node tree(ZipFile z)throws IOException{
+ static Node tree(ZipFile z)throws IOException{return tree(z,Collections.emptyList());}
+ static Node tree(ZipFile z,List<Extra> extras)throws IOException{
   Node root=new Node("",true,null);long total=0;int entries=0;
   Enumeration<? extends ZipEntry> it=z.entries();while(it.hasMoreElements()){
    ZipEntry e=it.nextElement();String name=e.getName();boolean dir=e.isDirectory();if(++entries>12000)throw new IOException("Слишком много файлов");
@@ -36,6 +39,20 @@ public final class Fat32 {
     boolean d=i<parts.length-1||dir;Node n=p.children.get(part);
     if(n==null){n=new Node(part,d,p);p.children.put(part,n);}else if(n.dir!=d||!d||!n.name.equals(part))throw new IOException("Конфликт имён ZIP: "+name);
     if(!d){n.zip=e;n.size=e.getSize();if(n.size<0||n.size>0xFFFFFFFFL)throw new IOException("Размер файла не поддерживается FAT32");total+=n.size;if(total>2*G)throw new IOException("Распакованный ZIP больше 2 ГиБ");}
+    p=n;
+   }
+  }
+  for(Extra e:extras){
+   if(++entries>62000)throw new IOException("Слишком много файлов");
+   boolean dir=e.source==null;String path=e.path;
+   if(dir&&path.endsWith("/"))path=path.substring(0,path.length()-1);
+   String[] parts=path.split("/",-1);Node p=root;
+   for(int i=0;i<parts.length;i++){
+    String part=parts[i];if(part.isEmpty()||part.equals(".")||part.equals("..")||part.length()>255||part.endsWith(".")||part.endsWith(" "))throw new IOException("Недопустимое имя: "+part);
+    for(char c:part.toCharArray())if(c<32||"\\\":*?<>|".indexOf(c)>=0||c==92)throw new IOException("Недопустимое имя: "+part);
+    boolean d=i<parts.length-1||dir;Node n=p.children.get(part);
+    if(n==null){n=new Node(part,d,p);p.children.put(part,n);}else if(n.dir!=d||!d||!n.name.equals(part))throw new IOException("Конфликт имён: "+path);
+    if(!d){n.size=e.size;n.source=e.source;if(n.size<0||n.size>0xffffffffL)throw new IOException("FAT32: файл больше 4 ГиБ");}
     p=n;
    }
   }
@@ -106,15 +123,17 @@ public final class Fat32 {
   if(n.clusters==0)return;
   status.say("Запись: "+n.name);
   CRC32 crc=new CRC32();long left=n.size,allocated=(long)n.clusters*l.cb,off=0;
-  try(InputStream in=n.generated!=null?new ByteArrayInputStream(n.generated):z.getInputStream(n.zip)){
+  try(InputStream in=n.generated!=null?new ByteArrayInputStream(n.generated):(n.source!=null?n.source.open():z.getInputStream(n.zip))){
    while(allocated>0){int k=(int)Math.min(CHUNK,allocated);byte[] b=new byte[k];int wanted=(int)Math.min(left,k),done=0;while(done<wanted){int got=in.read(b,done,wanted-done);if(got<0)throw new IOException("Неполный файл "+n.name);done+=got;}crc.update(b,0,wanted);left-=wanted;v.write(l.lba(n.first)+off/512,b);off+=k;allocated-=k;}
    if(left!=0||in.read()!=-1)throw new IOException("Размер файла "+n.name);
   }
   if(n.zip!=null&&crc.getValue()!=n.zip.getCrc())throw new IOException("CRC файла "+n.name);
  }
  static void chain(Node n,int[] table){if(n.clusters>0)for(int j=0;j<n.clusters;j++)table[n.first+j]=j==n.clusters-1?EOC:n.first+j+1;for(Node c:n.children.values())chain(c,table);}
- public static void prepare(Disk disk,long usable,int raw,ZipFile z,Status status,Flush flush)throws IOException{
-  Node root=tree(z);Layout l=new Layout(usable,raw);
+ public static void checkFit(long usable,int raw,ZipFile z,List<Extra> extras)throws IOException{Node root=tree(z,extras);Layout l=new Layout(usable,raw);generated(root,"FLASHCHECK_SETUP.txt","Prepared by FlashCheck");l.alloc(root);}
+ public static void prepare(Disk disk,long usable,int raw,ZipFile z,Status status,Flush flush)throws IOException{prepare(disk,usable,raw,z,Collections.emptyList(),status,flush);}
+ public static void prepare(Disk disk,long usable,int raw,ZipFile z,List<Extra> extras,Status status,Flush flush)throws IOException{
+  Node root=tree(z,extras);Layout l=new Layout(usable,raw);
   generated(root,"FLASHCHECK_SETUP.txt",raw==0?"Prepared by FlashCheck. No RAW partition. Do not follow ZIP repartition instructions. Use sysMMC only if intended.":"Prepared by FlashCheck. RAW partition is empty. Do not repartition. In Hekate create emuMMC > SD Partition > Part 1.");
   names(root);l.alloc(root);Verified v=new Verified(disk);
   // Invalidate old MBR/GPT before writing; publish new MBR only after checks.
@@ -132,7 +151,7 @@ public final class Fat32 {
  public static void main(String[] args)throws Exception{
   long usable=Long.parseLong(args[2])*G/512;
   try(RandomAccessFile f=new RandomAccessFile(args[0],"rw");ZipFile z=new ZipFile(args[1])){
-   f.setLength(usable*512);validate(z);prepare(new Disk(){public void write(long l,byte[] b)throws IOException{f.seek(l*512);f.write(b);}public byte[] read(long l,int n)throws IOException{byte[] b=new byte[n*512];f.seek(l*512);f.readFully(b);return b;}},usable,Integer.parseInt(args[3]),z,System.out::println,()->{f.getFD().sync();return "flush OK";});
+   f.setLength(usable*512);validate(z);List<Extra> extras=new ArrayList<>();if(args.length>4){File original=new File(args[4]);File patch=new File(args[5]);extras.add(new Extra("switch/MarathonRecomp/MarathonRecomp.nro",original.length(),()->new FileInputStream(original)));extras.add(new Extra("switch/MarathonRecomp/MarathonRecomp1.nro",patch.length(),()->new FileInputStream(patch)));extras.add(new Extra("switch/MarathonRecomp/assets/test.bin",original.length(),()->new FileInputStream(original)));}prepare(new Disk(){public void write(long l,byte[] b)throws IOException{f.seek(l*512);f.write(b);}public byte[] read(long l,int n)throws IOException{byte[] b=new byte[n*512];f.seek(l*512);f.readFully(b);return b;}},usable,Integer.parseInt(args[3]),z,extras,System.out::println,()->{f.getFD().sync();return "flush OK";});
   }
  }
 }
