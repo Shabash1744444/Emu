@@ -61,7 +61,7 @@ public class MainActivity extends Activity {
   if(end<blocks*4L)throw new IOException("Накопитель слишком мал");
   long stride=Math.max((64L*1024*1024)/sector,((count/4096+blocks-1)/blocks)*blocks);
   TreeSet<Long> points=new TreeSet<>(); for(long p=0;p<=end;p+=stride)points.add(p);
-  points.add(end-(end%blocks)); points.add(blocks);
+  points.add(end-(end%blocks)); points.add((long)blocks);
   for(long bytes=1L<<30;bytes<size;bytes*=2){long p=(bytes/sector/blocks)*blocks;if(p<=end)points.add(p);if(p>=blocks)points.add(p-blocks);if(bytes>Long.MAX_VALUE/2)break;}
   for(int n:new int[]{8,16,24,32,48,64,96,128,256,512}){long p=((n*1000000000L)/sector/blocks)*blocks;if(p<=end)points.add(p);if(p>=blocks&&p-blocks<=end)points.add(p-blocks);}
   long seed=new SecureRandom().nextLong();int i=0; say("Заявлено: "+gb(size)+"\nКонтрольных блоков: "+points.size()+"\nЗапись…");
