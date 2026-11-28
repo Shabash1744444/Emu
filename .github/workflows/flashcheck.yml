@@ -14,12 +14,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: android-actions/setup-android@v3
       - name: Build signed APK
         shell: bash
         run: |
           set -euxo pipefail
           sdk="${ANDROID_HOME:?}"
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          if [[ ! -f "$sdk/platforms/android-35/android.jar" || ! -x "$sdk/build-tools/35.0.0/d8" ]]; then
+            sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          fi
           bt="$sdk/build-tools/35.0.0"
           jar="$sdk/platforms/android-35/android.jar"
           mkdir -p classes dex dist
