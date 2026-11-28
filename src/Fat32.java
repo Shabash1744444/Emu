@@ -8,7 +8,7 @@ import java.security.*;
 
 public final class Fat32 {
  public interface Disk {void write(long lba,byte[] b)throws IOException;byte[] read(long lba,int sectors)throws IOException;}
- public interface Status{void say(String s);}
+ public interface Status{void say(String s);default void progress(String stage,long done,long total){}}
  public interface Flush{String flush()throws IOException;}
  public interface Source{InputStream open()throws IOException;}
  public static class Extra{final String path;final long size;final Source source;public Extra(String p,long s,Source x){path=p;size=s;source=x;}}
@@ -95,9 +95,9 @@ public final class Fat32 {
  }
  static class Record {long lba;int count;byte[] hash;Record(long l,byte[] b)throws IOException{lba=l;count=b.length/512;hash=digest(b);}}
  static class Verified{
-  Disk disk;ArrayList<Record> records=new ArrayList<>();Verified(Disk d){disk=d;}
-  void write(long l,byte[] b)throws IOException{if(b.length==0||b.length%512!=0||b.length>CHUNK)throw new IOException("Invalid write length");disk.write(l,b);records.add(new Record(l,b));}
-  void verify(Status status)throws IOException{int i=0;for(Record r:records){if(!Arrays.equals(digest(disk.read(r.lba,r.count)),r.hash))throw new IOException("Ошибка контрольного чтения LBA "+r.lba);if(++i%64==0)status.say("Проверка записанных блоков: "+i+"/"+records.size());}}
+  Disk disk;ArrayList<Record> records=new ArrayList<>();Status status;long written,total;Verified(Disk d,Status s,long t){disk=d;status=s;total=t;}
+  void write(long l,byte[] b)throws IOException{if(b.length==0||b.length%512!=0||b.length>CHUNK)throw new IOException("Invalid write length");disk.write(l,b);records.add(new Record(l,b));written+=b.length;status.progress("Запись файлов и FAT32",written,total);}
+  void verify(Status status)throws IOException{long done=0;for(Record r:records){if(!Arrays.equals(digest(disk.read(r.lba,r.count)),r.hash))throw new IOException("Ошибка контрольного чтения LBA "+r.lba);done+=(long)r.count*512;status.progress("Контрольное чтение SHA-256",done,written);}}
  }
  static byte[] boot(Layout l){byte[] b=new byte[512];b[0]=(byte)0xEB;b[1]=0x58;b[2]=(byte)0x90;System.arraycopy(ascii("MSWIN4.1"),0,b,3,8);u16(b,11,512);b[13]=(byte)l.spc;u16(b,14,32);b[16]=2;b[21]=(byte)0xF8;u16(b,24,63);u16(b,26,255);u32(b,28,l.start);u32(b,32,l.sectors);u32(b,36,l.fatS);u32(b,44,2);u16(b,48,1);u16(b,50,6);b[64]=(byte)0x80;b[66]=0x29;u32(b,67,new Random().nextInt());System.arraycopy(ascii("SWITCH SD  "),0,b,71,11);System.arraycopy(ascii("FAT32   "),0,b,82,8);sig(b);return b;}
  static byte[] fsinfo(Layout l){byte[] b=new byte[512];u32(b,0,0x41615252);u32(b,484,0x61417272);u32(b,488,l.clusters-(l.next-2));u32(b,492,l.next);u32(b,508,0xAA550000L);return b;}
@@ -120,7 +120,7 @@ public final class Fat32 {
  }
  static void data(Node n,Layout l,Verified v,ZipFile z,Status status)throws IOException{
   if(n.dir){directory(n,l,v);for(Node c:n.children.values())data(c,l,v,z,status);return;}
-  if(n.clusters==0)return;
+  if(n.clusters==0){if(n.source!=null)try(InputStream in=n.source.open()){if(in.read()!=-1)throw new IOException("Неверный нулевой размер "+n.name);}return;}
   status.say("Запись: "+n.name);
   CRC32 crc=new CRC32();long left=n.size,allocated=(long)n.clusters*l.cb,off=0;
   try(InputStream in=n.generated!=null?new ByteArrayInputStream(n.generated):(n.source!=null?n.source.open():z.getInputStream(n.zip))){
@@ -130,12 +130,12 @@ public final class Fat32 {
   if(n.zip!=null&&crc.getValue()!=n.zip.getCrc())throw new IOException("CRC файла "+n.name);
  }
  static void chain(Node n,int[] table){if(n.clusters>0)for(int j=0;j<n.clusters;j++)table[n.first+j]=j==n.clusters-1?EOC:n.first+j+1;for(Node c:n.children.values())chain(c,table);}
- public static void checkFit(long usable,int raw,ZipFile z,List<Extra> extras)throws IOException{Node root=tree(z,extras);Layout l=new Layout(usable,raw);generated(root,"FLASHCHECK_SETUP.txt","Prepared by FlashCheck");l.alloc(root);}
+ public static long freeBytes(long usable,int raw,ZipFile z,List<Extra> extras)throws IOException{Node root=tree(z,extras);Layout l=new Layout(usable,raw);generated(root,"FLASHCHECK_SETUP.txt","Prepared by FlashCheck");l.alloc(root);return (long)(l.clusters-(l.next-2))*l.cb;} public static void checkFit(long usable,int raw,ZipFile z,List<Extra> extras)throws IOException{freeBytes(usable,raw,z,extras);}
  public static void prepare(Disk disk,long usable,int raw,ZipFile z,Status status,Flush flush)throws IOException{prepare(disk,usable,raw,z,Collections.emptyList(),status,flush);}
  public static void prepare(Disk disk,long usable,int raw,ZipFile z,List<Extra> extras,Status status,Flush flush)throws IOException{
   Node root=tree(z,extras);Layout l=new Layout(usable,raw);
   generated(root,"FLASHCHECK_SETUP.txt",raw==0?"Prepared by FlashCheck. No RAW partition. Do not follow ZIP repartition instructions. Use sysMMC only if intended.":"Prepared by FlashCheck. RAW partition is empty. Do not repartition. In Hekate create emuMMC > SD Partition > Part 1.");
-  names(root);l.alloc(root);Verified v=new Verified(disk);
+  names(root);l.alloc(root);Verified v=new Verified(disk,status,(long)(l.next-2)*l.cb+32*512+2L*l.fatS*512+(l.rawSize>0?CHUNK:0));
   // Invalidate old MBR/GPT before writing; publish new MBR only after checks.
   status.say("Создание FAT32: "+(l.sectors*512/G)+" ГиБ; RAW: "+raw+" ГиБ");
   disk.write(0,new byte[CHUNK]);disk.write(usable-256,new byte[CHUNK]);

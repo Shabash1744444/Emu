@@ -18,7 +18,7 @@ import java.util.zip.ZipFile;
 
 public class MainActivity extends Activity {
  static final String PERM="ru.flashcheck.otg.USB_PERMISSION";
- UsbManager usb; LinearLayout list; TextView status; Button refresh; boolean busy=false; Uri selectedZip=null,gameTree=null,extraNro=null; Button chooseZip,clearZip,chooseGame,chooseNro; TextView zipStatus;
+ UsbManager usb; LinearLayout list; TextView status; Button refresh; boolean busy=false; Uri selectedZip=null,gameTree=null,extraNro=null; Button chooseZip,clearZip,chooseGame,chooseNro; TextView zipStatus, phase; ProgressBar bar; EditText targetName; long lastUi=0;
  final BroadcastReceiver receiver=new BroadcastReceiver(){
   public void onReceive(Context c,Intent i){
    if(PERM.equals(i.getAction())){
@@ -30,24 +30,24 @@ public class MainActivity extends Activity {
  public void onCreate(Bundle b){
   super.onCreate(b); usb=(UsbManager)getSystemService(USB_SERVICE);
   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-  LinearLayout root=new LinearLayout(this); root.setOrientation(1); root.setPadding(24,24,24,24);
-  TextView title=new TextView(this); title.setText("FlashCheck OTG 0.4 Sonic"); title.setTextSize(25); root.addView(title);
-  TextView note=new TextView(this); note.setText("Быстрая выборочная проверка microSD и USB-флешек. Перед тестом сохраните данные и извлеките накопитель через настройки Android, не отключая OTG. Тест разрушительный."); root.addView(note);
+  LinearLayout page=new LinearLayout(this);page.setOrientation(1);page.setPadding(20,18,20,12); LinearLayout root=new LinearLayout(this);root.setOrientation(1); ScrollView body=new ScrollView(this);body.setFillViewport(true);body.addView(root);
+  TextView title=new TextView(this); title.setText("FlashCheck OTG 0.5"); title.setTextSize(25);page.addView(title); phase=new TextView(this);phase.setText("Готов к работе");phase.setTextSize(15);page.addView(phase);bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);bar.setMax(100);page.addView(bar,new LinearLayout.LayoutParams(-1,20));page.addView(body,new LinearLayout.LayoutParams(-1,0,1));
+  TextView note=new TextView(this); note.setText("1. Выберите режим: диагностика или ZIP сборки.\n2. При необходимости добавьте папку игры и тестовый NRO.\n3. Подключите извлечённую в Android карту через OTG. Проверка и подготовка удаляют данные."); root.addView(note);
   chooseZip=new Button(this);chooseZip.setText("Выбрать ZIP сборки Switch");chooseZip.setOnClickListener(v->{if(!busy){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,42);}});root.addView(chooseZip);
   clearZip=new Button(this);clearZip.setText("Только диагностика (без установки)");clearZip.setOnClickListener(v->{if(!busy){selectedZip=null;gameTree=null;extraNro=null;selection();}});root.addView(clearZip);
-  chooseGame=new Button(this);chooseGame.setText("Папка игры MarathonRecomp");chooseGame.setOnClickListener(v->{if(!busy)startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),43);});root.addView(chooseGame);
+  chooseGame=new Button(this);chooseGame.setText("Папка игры (необязательно)");chooseGame.setOnClickListener(v->{if(!busy)new AlertDialog.Builder(this).setItems(new String[]{"Выбрать папку игры","Убрать игру и NRO"},(d,i)->{if(i==1){gameTree=null;extraNro=null;selection();}else startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),43);}).show();});root.addView(chooseGame);
   chooseNro=new Button(this);chooseNro.setText("Дополнительный NRO (необязательно)");chooseNro.setOnClickListener(v->{if(!busy)new AlertDialog.Builder(this).setItems(new String[]{"Выбрать NRO","Убрать дополнительный NRO"},(d,i)->{if(i==1){extraNro=null;selection();}else startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),44);}).show();});root.addView(chooseNro);
-  zipStatus=new TextView(this);zipStatus.setText("Режим: диагностика. Для подготовки карты выберите ZIP.");root.addView(zipStatus);
+  targetName=new EditText(this);targetName.setSingleLine(true);targetName.setHint("Имя дополнительного NRO (авто, если пусто)");root.addView(targetName);zipStatus=new TextView(this);zipStatus.setText("Режим: диагностика. Для подготовки карты выберите ZIP.");root.addView(zipStatus);
   refresh=new Button(this); refresh.setText("Найти USB-накопители"); refresh.setOnClickListener(v->scan()); root.addView(refresh);
   list=new LinearLayout(this); list.setOrientation(1); root.addView(list);
-  ScrollView scroll=new ScrollView(this); status=new TextView(this); status.setTextIsSelectable(true); scroll.addView(status); root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1)); setContentView(root);
+  status=new TextView(this);status.setTextSize(14);status.setTextIsSelectable(true);root.addView(status);setContentView(page);
   IntentFilter f=new IntentFilter(PERM); if(Build.VERSION.SDK_INT>=33) registerReceiver(receiver,f,Context.RECEIVER_NOT_EXPORTED); else registerReceiver(receiver,f);
   scan();
  }
  @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);
   if(result==RESULT_OK&&data!=null&&data.getData()!=null){if(request==42)selectedZip=data.getData();if(request==43)gameTree=data.getData();if(request==44)extraNro=data.getData();selection();}
  }
- void selection(){zipStatus.setText("ZIP: "+(selectedZip==null?"не выбран":"выбран")+" • Игра: "+(gameTree==null?"нет":"выбрана")+" • NRO: "+(extraNro==null?"нет":"выбран"));}
+ String label(Uri u){if(u==null)return "—";try{if(DocumentsContract.isTreeUri(u))return doc(DocumentsContract.buildDocumentUriUsingTree(u,DocumentsContract.getTreeDocumentId(u))).name;try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())return c.getString(0);}}catch(Exception ignored){}return u.getLastPathSegment();} void selection(){zipStatus.setText("Режим: "+(selectedZip==null?"диагностика":"подготовка Switch")+"\nZIP: "+label(selectedZip)+"\nИгра: "+label(gameTree)+"\nДоп. NRO: "+label(extraNro));}
  static void phoneOnly(Uri u,boolean tree)throws IOException{
   if(!"com.android.externalstorage.documents".equals(u.getAuthority()))throw new IOException("Выберите исходники из внутренней памяти телефона, не из USB.");
   String id=tree?DocumentsContract.getTreeDocumentId(u):DocumentsContract.getDocumentId(u);
@@ -72,28 +72,28 @@ public class MainActivity extends Activity {
     if(name==null||name.indexOf('/')>=0||name.indexOf('\\')>=0)throw new IOException("Недопустимое имя файла");
     String path=prefix+"/"+name;Uri u=DocumentsContract.buildDocumentUriUsingTree(tree,child);
     if(DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)){out.add(new Fat32.Extra(path+"/",0,null));collect(tree,child,path,out,depth+1);}
-    else{if(size<0||size>0xffffffffL)throw new IOException("FAT32: неизвестный размер или файл >=4 ГиБ: "+path);out.add(new Fat32.Extra(path,size,()->openSource(u)));}
+    else{if(name.toLowerCase(Locale.ROOT).endsWith(".nro"))size=nroSize(u,size);if(size<0||size>0xffffffffL)throw new IOException("FAT32: неизвестный размер или файл >=4 ГиБ: "+path);out.add(new Fat32.Extra(path,size,()->openSource(u)));}
    }
   }
  }
- List<Fat32.Extra> sonicExtras(Uri tree,Uri nro)throws IOException{
+ long nroSize(Uri u,long size)throws IOException{try(DataInputStream in=new DataInputStream(openSource(u))){byte[] h=new byte[32];in.readFully(h);if(h[16]!=78||h[17]!=82||h[18]!=79||h[19]!=48)throw new IOException("Нет NRO0: "+label(u));long declared=Integer.toUnsignedLong(ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN).getInt(24));if(size<=0){size=32;byte[] b=new byte[128*1024];int k;while((k=in.read(b))!=-1){size+=k;if(size>0xffffffffL)throw new IOException("NRO больше FAT32");}}if(declared<32||size<declared||size>0xffffffffL)throw new IOException("Неверный размер NRO: "+label(u));return size;}catch(EOFException e){throw new IOException("Пустой или неполный NRO: "+label(u));}}
+ List<Fat32.Extra> sonicExtras(Uri tree,Uri nro,String wantedName)throws IOException{
   ArrayList<Fat32.Extra> out=new ArrayList<>();if(tree==null){if(nro!=null)throw new IOException("Сначала выберите папку игры");return out;}
   phoneOnly(tree,true);String id=DocumentsContract.getTreeDocumentId(tree);Doc d=doc(DocumentsContract.buildDocumentUriUsingTree(tree,id));
-  if(!"MarathonRecomp".equalsIgnoreCase(d.name))throw new IOException("Выберите непосредственно папку MarathonRecomp, не её родительскую папку");
-  String prefix="switch/MarathonRecomp";out.add(new Fat32.Extra(prefix+"/",0,null));collect(tree,id,prefix,out,0);
+  if(d.name==null||d.name.isEmpty()||d.name.indexOf('/')>=0)throw new IOException("Недопустимая папка игры");
+  String prefix="switch/"+d.name;out.add(new Fat32.Extra(prefix+"/",0,null));collect(tree,id,prefix,out,0);
   ArrayList<Fat32.Extra> originals=new ArrayList<>();for(Fat32.Extra e:out)if(e.source!=null&&e.path.startsWith(prefix+"/")&&e.path.substring(prefix.length()+1).indexOf('/')<0&&e.path.toLowerCase(Locale.ROOT).endsWith(".nro"))originals.add(e);
-  if(originals.isEmpty())throw new IOException("В папке MarathonRecomp не найден оригинальный NRO");
+  if(originals.isEmpty())throw new IOException("В выбранной папке не найден NRO верхнего уровня");
   if(nro!=null){
-   phoneOnly(nro,false);Doc extra=doc(nro);if(extra.size<32||extra.size>0xffffffffL||!extra.name.toLowerCase(Locale.ROOT).endsWith(".nro"))throw new IOException("Выберите корректный NRO");
-   try(DataInputStream in=new DataInputStream(openSource(nro))){byte[] h=new byte[20];in.readFully(h);if(h[16]!=78||h[17]!=82||h[18]!=79||h[19]!=48)throw new IOException("Нет сигнатуры NRO0");}
-   Fat32.Extra primary=null;for(Fat32.Extra e:originals)if(e.path.equalsIgnoreCase(prefix+"/MarathonRecomp.nro"))primary=e;
+   phoneOnly(nro,false);Doc extra=doc(nro);if(!extra.name.toLowerCase(Locale.ROOT).endsWith(".nro"))throw new IOException("Выберите корректный NRO");long extraSize=nroSize(nro,extra.size);
+   Fat32.Extra primary=null;for(Fat32.Extra e:originals)if(e.path.equalsIgnoreCase(prefix+"/"+d.name+".nro"))primary=e;
    if(primary==null){if(originals.size()!=1)throw new IOException("Несколько NRO в папке: невозможно однозначно определить оригинал");primary=originals.get(0);}
    String base=primary.path.substring(0,primary.path.length()-4);int n=1;String target;while(true){target=base+n+".nro";boolean exists=false;for(Fat32.Extra e:out)if(e.path.equalsIgnoreCase(target)){exists=true;break;}if(!exists)break;n++;}
-   out.add(new Fat32.Extra(target,extra.size,()->openSource(nro)));
+   if(!wantedName.isEmpty()){if(wantedName.indexOf('/')>=0||wantedName.indexOf(92)>=0)throw new IOException("Введите имя без пути");if(!wantedName.toLowerCase(Locale.ROOT).endsWith(".nro"))wantedName+=".nro";target=prefix+"/"+wantedName;for(Fat32.Extra e:out)if(e.path.equalsIgnoreCase(target))throw new IOException("Имя NRO уже занято: "+target);}out.add(new Fat32.Extra(target,extraSize,()->openSource(nro)));
   }
   return out;
  }
- void say(String s){runOnUiThread(()->status.setText(s));}
+ void say(String s){runOnUiThread(()->status.setText(s));} void progress(String stage,long done,long total){int p=total<=0?0:(int)Math.min(100,done*100.0/total);long now=SystemClock.elapsedRealtime();if(p!=100&&now-lastUi<100)return;lastUi=now;runOnUiThread(()->{bar.setIndeterminate(false);bar.setProgress(p);phase.setText(stage+" — "+p+"%");});} void stage(String s){runOnUiThread(()->{bar.setIndeterminate(true);phase.setText(s);});}
  void scan(){if(busy)return; list.removeAllViews(); int n=0;
   for(UsbDevice d:usb.getDeviceList().values()){if(find(d)==null)continue; n++;
    Button b=new Button(this); b.setText(String.format(Locale.US,"USB %04x:%04x — %s",d.getVendorId(),d.getProductId(),d.getProductName())); b.setOnClickListener(v->{
@@ -109,36 +109,34 @@ public class MainActivity extends Activity {
   .setMessage("Тест перезапишет блоки выбранного внешнего USB-устройства. Все файлы и разделы могут быть уничтожены. Если выбран ZIP, после диагностики будет предложена новая разметка. Убедитесь, что ZIP находится в памяти телефона, USB-накопитель извлечён программно, резервная копия сделана.")
   .setNegativeButton("Отмена",null).setPositiveButton("Уничтожить данные и проверить",(a,b)->start(d)).show();}
  void start(UsbDevice d){if(busy)return; busy=true; refresh.setEnabled(false); for(int i=0;i<list.getChildCount();i++)list.getChildAt(i).setEnabled(false);
-  final Uri zip=selectedZip, game=gameTree, nro=extraNro;chooseZip.setEnabled(false);clearZip.setEnabled(false);chooseGame.setEnabled(false);chooseNro.setEnabled(false);
+  final Uri zip=selectedZip, game=gameTree, nro=extraNro;final String wantedName=targetName.getText().toString().trim();targetName.setEnabled(false);stage("Проверка исходников");chooseZip.setEnabled(false);clearZip.setEnabled(false);chooseGame.setEnabled(false);chooseNro.setEnabled(false);
   new Thread(()->{File copy=null;try{
-   List<Fat32.Extra> extras=sonicExtras(game,nro);
-   if(zip!=null){say("Проверка ZIP во внутренней памяти телефона…");copy=File.createTempFile("switch-pack-", ".zip",getCacheDir());
+   List<Fat32.Extra> extras=sonicExtras(game,nro,wantedName);
+   if(zip!=null){phoneOnly(zip,false);say("Проверка ZIP во внутренней памяти телефона…");long zipSize=doc(zip).size;copy=File.createTempFile("switch-pack-", ".zip",getCacheDir());
     try(InputStream in=getContentResolver().openInputStream(zip);OutputStream out=new FileOutputStream(copy)){
-     if(in==null)throw new IOException("ZIP не открывается");byte[] b=new byte[128*1024];long n=0;int k;while((k=in.read(b))!=-1){n+=k;if(n>1024L*1024*1024)throw new IOException("ZIP больше 1 ГиБ");out.write(b,0,k);}
+     if(in==null)throw new IOException("ZIP не открывается");byte[] b=new byte[128*1024];long n=0;int k;while((k=in.read(b))!=-1){n+=k;if(n>1024L*1024*1024)throw new IOException("ZIP больше 1 ГиБ");out.write(b,0,k);if(zipSize>0)progress("Чтение ZIP",n,zipSize);}
     }
-    try(ZipFile z=new ZipFile(copy)){Fat32.validate(z);Fat32.tree(z,extras);}
+    stage("Проверка CRC архива");try(ZipFile z=new ZipFile(copy)){Fat32.validate(z);Fat32.tree(z,extras);}
    }
    try(Bot bot=new Bot(usb,d)){
     Probe p=runProbe(bot);
     if(zip!=null){
      if(p.sector!=512)throw new IOException("Подготовка поддерживает только 512-байтовые сектора");
      if(p.safe<4L*1024*1024*1024)throw new IOException("Безопасный размер не установлен или меньше 4 ГиБ. Разметка отменена.");
-     long usable=p.safe/512;int auto=Fat32.autoRawGiB(usable,p.bad);
-     int mode=askPlan(p,auto);
-     if(mode>=0)try(ZipFile z=new ZipFile(copy)){Fat32.checkFit(usable,mode==0?auto:mode==1?0:5,z,extras);}
-     if(mode<0){say(p.report+"\nПодготовка отменена.");return;}
-     int raw=mode==0?auto:mode==1?0:5;
+     long usable=p.safe/512;int raw;try(ZipFile z=new ZipFile(copy)){raw=askPlan(p,z,extras);if(raw>=0)Fat32.checkFit(usable,raw,z,extras);}
+     if(raw<0){say(p.report+"\nПодготовка отменена.");return;}stage("Разметка и запись");
      try(ZipFile z=new ZipFile(copy)){
       Fat32.prepare(new Fat32.Disk(){
        public void write(long lba,byte[] b)throws IOException{bot.rw(lba,b.length/512,b,false);}
        public byte[] read(long lba,int sectors)throws IOException{return bot.rw(lba,sectors,new byte[sectors*512],true);}
-      },usable,raw,z,extras, msg->say(p.report+"\n\n"+msg),()->flush(bot));
+      },usable,raw,z,extras, new Fat32.Status(){public void say(String msg){MainActivity.this.say(p.report+"\n\n"+msg);}public void progress(String stage,long done,long total){MainActivity.this.progress(stage,done,total);}},()->flush(bot));
      }
      say(p.report+"\n\nКарта подготовлена. FAT32 и файлы проверены чтением.\n"+(raw==0?"RAW не выделен. В Hekate выбирайте sysMMC, если согласны работать с внутренней системой.":"RAW зарезервирован: "+raw+" ГиБ. В Hekate: emuMMC → Create emuMMC → SD Partition → Part 1. Не форматируйте карту заново.")+"\nБезопасно отключите OTG. Полная проверка физической памяти не выполнялась.");
     }
    }
-  }catch(Exception e){say("Операция прервана: "+e.getMessage()+"\nНе считайте карту готовой. Записанные блоки могли повредить данные.");}
-  finally{if(copy!=null)copy.delete();runOnUiThread(()->{busy=false;chooseZip.setEnabled(true);clearZip.setEnabled(true);chooseGame.setEnabled(true);chooseNro.setEnabled(true);refresh.setEnabled(true);for(int i=0;i<list.getChildCount();i++)list.getChildAt(i).setEnabled(true);});}}).start();
+  progress("Готово",1,1);
+  }catch(Exception e){stage("Операция прервана");say("Операция прервана: "+e.getMessage()+"\nНе считайте карту готовой. Записанные блоки могли повредить данные.");}
+  finally{if(copy!=null)copy.delete();runOnUiThread(()->{busy=false;bar.setIndeterminate(false);targetName.setEnabled(true);chooseZip.setEnabled(true);clearZip.setEnabled(true);chooseGame.setEnabled(true);chooseNro.setEnabled(true);refresh.setEnabled(true);for(int i=0;i<list.getChildCount();i++)list.getChildAt(i).setEnabled(true);});}}).start();
  }
  static byte[] pattern(long seed,long lba,int bytes){byte[] b=new byte[bytes];new Random(seed^Long.rotateLeft(lba*0x9E3779B97F4A7C15L,23)).nextBytes(b);ByteBuffer.wrap(b).putLong(lba).putLong(seed);return b;}
  static String gb(long b){return String.format(Locale.US,"%.2f ГБ / %.2f ГиБ",b/1e9,b/1073741824.0);}
@@ -157,11 +155,14 @@ public class MainActivity extends Activity {
   }
  }
  static class Probe{long safe;int sector;boolean bad;String report;Probe(long a,int b,boolean c,String d){safe=a;sector=b;bad=c;report=d;}}
- int askPlan(Probe p,int auto)throws InterruptedException{
+ int askPlan(Probe p,ZipFile z,List<Fat32.Extra> extras)throws Exception{
   final CountDownLatch latch=new CountDownLatch(1);final int[] result={-1};
-  runOnUiThread(()->{String[] items=p.safe>=12L*1073741824L?new String[]{"Авто: "+(auto==0?"только FAT32":auto+" ГиБ RAW"),"Весь объём FAT32 (sysMMC)","Компактная emuMMC: 5 ГиБ RAW"}:new String[]{"Авто: только FAT32","Весь объём FAT32 (sysMMC)"};
-   new AlertDialog.Builder(this).setTitle("Разметка: "+gb(p.safe)).setItems(items,(d,w)->{result[0]=w;latch.countDown();}).setNegativeButton("Отмена",(d,w)->latch.countDown()).setOnCancelListener(d->latch.countDown()).show();});
-  if(!latch.await(5,TimeUnit.MINUTES))return -1;return result[0];
+  ArrayList<Integer> sizes=new ArrayList<>();ArrayList<String> labels=new ArrayList<>();long usable=p.safe/512;
+  int preferred=p.safe<24*Fat32.G?5:p.safe<48*Fat32.G?8:p.safe<192*Fat32.G?12:30;
+  for(int raw:new int[]{5,6,8,10,12,16,24,30,0})try{long free=Fat32.freeBytes(usable,raw,z,extras);sizes.add(raw);labels.add((raw==0?"Только FAT32 / sysMMC":raw+" ГиБ emuMMC")+(raw==preferred?" (рекомендуемый)":"")+" — свободно после записи "+gb(free));}catch(IOException ignored){}
+  if(sizes.isEmpty())throw new IOException("Ни одна разметка не вмещает выбранные файлы");
+  runOnUiThread(()->{bar.setIndeterminate(false);phase.setText("Выберите разметку");new AlertDialog.Builder(this).setTitle("Проверенный предел: "+gb(p.safe)).setItems(labels.toArray(new String[0]),(d,w)->{int raw=sizes.get(w);new AlertDialog.Builder(this).setTitle(raw==0?"Использовать sysMMC?":"Создать RAW "+raw+" ГиБ?").setMessage(labels.get(w)+"\n"+(raw==0?"Система и ярлыки будут общими для карт.":"В Hekate затем создайте emuMMC на готовом разделе.")).setPositiveButton("Записать",(x,y)->{result[0]=raw;latch.countDown();}).setNegativeButton("Отмена",(x,y)->latch.countDown()).setOnCancelListener(x->latch.countDown()).show();}).setNegativeButton("Отмена",(d,w)->latch.countDown()).setOnCancelListener(d->latch.countDown()).show();});
+  if(!latch.await(10,TimeUnit.MINUTES))return -1;return result[0];
  }
  Probe runProbe(Bot bot)throws Exception{
   byte[] cap=bot.cmd(new byte[]{0x25,0,0,0,0,0,0,0,0,0},new byte[8],true);
@@ -184,7 +185,7 @@ public class MainActivity extends Activity {
    }
   }
   long seed=new SecureRandom().nextLong();int i=0; say("Заявлено: "+gb(size)+"\nКонтрольных блоков: "+points.size()+"\nЗапись…");
-  for(long p:points.descendingSet()){bot.rw(p,blocks,pattern(seed,p,blocks*sector),false);if(++i%16==0)say("Заявлено: "+gb(size)+"\nЗапись: "+i+" / "+points.size());}
+  for(long p:points.descendingSet()){bot.rw(p,blocks,pattern(seed,p,blocks*sector),false);++i;progress("Диагностика • запись",i,points.size());if(i%64==0)say("Заявлено: "+gb(size)+"\nЗапись: "+i+" / "+points.size());}
   String flushResult=flush(bot);
   int bad=0,good=0,aliases=0,goodAfterBad=0;long firstBad=-1,lastGoodBefore=-1,period=0;StringBuilder detail=new StringBuilder();i=0;
   for(long p:points){
@@ -197,7 +198,7 @@ public class MainActivity extends Activity {
     if(alias){aliases++;period=gcd(period,Math.abs(p-other));}
     if(bad<=12)detail.append("\n").append(gb(p*sector)).append(alias?" → данные адреса "+gb(other*sector):" → повреждение/пустой блок");
    }
-   if(++i%16==0)say("Проверка: "+i+" / "+points.size()+"\nОшибок данных: "+bad);
+   ++i;progress("Диагностика • чтение",i,points.size());if(i%64==0)say("Проверка: "+i+" / "+points.size()+"\nОшибок данных: "+bad);
   }
   String s="Заявлено: "+gb(size)+"\nКонтрольных блоков: "+points.size()+"\nСовпало: "+good+"\nНе совпало: "+bad+"\n"+flushResult;
   if(bad>0){
