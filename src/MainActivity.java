@@ -9,10 +9,13 @@ import java.util.*;
 import java.io.*;
 import java.nio.*;
 import java.security.SecureRandom;
+import java.util.concurrent.*;
+import android.net.Uri;
+import java.util.zip.ZipFile;
 
 public class MainActivity extends Activity {
  static final String PERM="ru.flashcheck.otg.USB_PERMISSION";
- UsbManager usb; LinearLayout list; TextView status; Button refresh; boolean busy=false;
+ UsbManager usb; LinearLayout list; TextView status; Button refresh; boolean busy=false; Uri selectedZip=null; Button chooseZip,clearZip; TextView zipStatus;
  final BroadcastReceiver receiver=new BroadcastReceiver(){
   public void onReceive(Context c,Intent i){
    if(PERM.equals(i.getAction())){
@@ -25,13 +28,19 @@ public class MainActivity extends Activity {
   super.onCreate(b); usb=(UsbManager)getSystemService(USB_SERVICE);
   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
   LinearLayout root=new LinearLayout(this); root.setOrientation(1); root.setPadding(24,24,24,24);
-  TextView title=new TextView(this); title.setText("FlashCheck OTG 0.2"); title.setTextSize(25); root.addView(title);
+  TextView title=new TextView(this); title.setText("FlashCheck OTG 0.3"); title.setTextSize(25); root.addView(title);
   TextView note=new TextView(this); note.setText("Быстрая выборочная проверка microSD и USB-флешек. Перед тестом сохраните данные и извлеките накопитель через настройки Android, не отключая OTG. Тест разрушительный."); root.addView(note);
+  chooseZip=new Button(this);chooseZip.setText("Выбрать ZIP сборки Switch");chooseZip.setOnClickListener(v->{if(!busy){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,42);}});root.addView(chooseZip);
+  clearZip=new Button(this);clearZip.setText("Только диагностика (без установки)");clearZip.setOnClickListener(v->{if(!busy){selectedZip=null;zipStatus.setText("Режим: диагностика");}});root.addView(clearZip);
+  zipStatus=new TextView(this);zipStatus.setText("Режим: диагностика. Для подготовки карты выберите ZIP.");root.addView(zipStatus);
   refresh=new Button(this); refresh.setText("Найти USB-накопители"); refresh.setOnClickListener(v->scan()); root.addView(refresh);
   list=new LinearLayout(this); list.setOrientation(1); root.addView(list);
   ScrollView scroll=new ScrollView(this); status=new TextView(this); status.setTextIsSelectable(true); scroll.addView(status); root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1)); setContentView(root);
   IntentFilter f=new IntentFilter(PERM); if(Build.VERSION.SDK_INT>=33) registerReceiver(receiver,f,Context.RECEIVER_NOT_EXPORTED); else registerReceiver(receiver,f);
   scan();
+ }
+ @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);
+  if(request==42&&result==RESULT_OK&&data!=null&&data.getData()!=null){selectedZip=data.getData();zipStatus.setText("Режим: подготовка Switch. ZIP выбран. Выберите USB-накопитель.");}
  }
  void say(String s){runOnUiThread(()->status.setText(s));}
  void scan(){if(busy)return; list.removeAllViews(); int n=0;
@@ -46,10 +55,37 @@ public class MainActivity extends Activity {
  }
  static UsbInterface find(UsbDevice d){for(int i=0;i<d.getInterfaceCount();i++){UsbInterface x=d.getInterface(i);if(x.getInterfaceClass()==8&&x.getInterfaceSubclass()==6&&x.getInterfaceProtocol()==80)return x;}return null;}
  void confirm(UsbDevice d){if(busy)return; new AlertDialog.Builder(this).setTitle("УДАЛЕНИЕ ДАННЫХ")
-  .setMessage("Тест перезапишет блоки выбранного внешнего USB-устройства. Файлы и разделы могут быть уничтожены, даже если карта окажется исправной. Убедитесь, что она извлечена программно и резервная копия сделана.")
+  .setMessage("Тест перезапишет блоки выбранного внешнего USB-устройства. Все файлы и разделы могут быть уничтожены. Если выбран ZIP, после диагностики будет предложена новая разметка. Убедитесь, что ZIP находится в памяти телефона, USB-накопитель извлечён программно, резервная копия сделана.")
   .setNegativeButton("Отмена",null).setPositiveButton("Уничтожить данные и проверить",(a,b)->start(d)).show();}
  void start(UsbDevice d){if(busy)return; busy=true; refresh.setEnabled(false); for(int i=0;i<list.getChildCount();i++)list.getChildAt(i).setEnabled(false);
-  new Thread(()->{try(Bot bot=new Bot(usb,d)){runProbe(bot);}catch(Exception e){say("Тест прерван: "+e.getMessage()+"\nЁмкость не установлена. Записанные блоки могли повредить данные.");}finally{runOnUiThread(()->{busy=false;refresh.setEnabled(true);for(int i=0;i<list.getChildCount();i++)list.getChildAt(i).setEnabled(true);});}}).start();
+  final Uri zip=selectedZip;chooseZip.setEnabled(false);clearZip.setEnabled(false);
+  new Thread(()->{File copy=null;try{
+   if(zip!=null){say("Проверка ZIP во внутренней памяти телефона…");copy=File.createTempFile("switch-pack-", ".zip",getCacheDir());
+    try(InputStream in=getContentResolver().openInputStream(zip);OutputStream out=new FileOutputStream(copy)){
+     if(in==null)throw new IOException("ZIP не открывается");byte[] b=new byte[128*1024];long n=0;int k;while((k=in.read(b))!=-1){n+=k;if(n>1024L*1024*1024)throw new IOException("ZIP больше 1 ГиБ");out.write(b,0,k);}
+    }
+    try(ZipFile z=new ZipFile(copy)){Fat32.validate(z);}
+   }
+   try(Bot bot=new Bot(usb,d)){
+    Probe p=runProbe(bot);
+    if(zip!=null){
+     if(p.sector!=512)throw new IOException("Подготовка поддерживает только 512-байтовые сектора");
+     if(p.safe<4L*1024*1024*1024)throw new IOException("Безопасный размер не установлен или меньше 4 ГиБ. Разметка отменена.");
+     long usable=p.safe/512;int auto=Fat32.autoRawGiB(usable,p.bad);
+     int mode=askPlan(p,auto);
+     if(mode<0){say(p.report+"\nПодготовка отменена.");return;}
+     int raw=mode==0?auto:mode==1?0:5;
+     try(ZipFile z=new ZipFile(copy)){
+      Fat32.prepare(new Fat32.Disk(){
+       public void write(long lba,byte[] b)throws IOException{bot.rw(lba,b.length/512,b,false);}
+       public byte[] read(long lba,int sectors)throws IOException{return bot.rw(lba,sectors,new byte[sectors*512],true);}
+      },usable,raw,z, msg->say(p.report+"\n\n"+msg),()->flush(bot));
+     }
+     say(p.report+"\n\nКарта подготовлена. FAT32 и файлы проверены чтением.\n"+(raw==0?"RAW не выделен. В Hekate выбирайте sysMMC, если согласны работать с внутренней системой.":"RAW зарезервирован: "+raw+" ГиБ. В Hekate: emuMMC → Create emuMMC → SD Partition → Part 1. Не форматируйте карту заново.")+"\nБезопасно отключите OTG. Полная проверка физической памяти не выполнялась.");
+    }
+   }
+  }catch(Exception e){say("Операция прервана: "+e.getMessage()+"\nНе считайте карту готовой. Записанные блоки могли повредить данные.");}
+  finally{if(copy!=null)copy.delete();runOnUiThread(()->{busy=false;chooseZip.setEnabled(true);clearZip.setEnabled(true);refresh.setEnabled(true);for(int i=0;i<list.getChildCount();i++)list.getChildAt(i).setEnabled(true);});}}).start();
  }
  static byte[] pattern(long seed,long lba,int bytes){byte[] b=new byte[bytes];new Random(seed^Long.rotateLeft(lba*0x9E3779B97F4A7C15L,23)).nextBytes(b);ByteBuffer.wrap(b).putLong(lba).putLong(seed);return b;}
  static String gb(long b){return String.format(Locale.US,"%.2f ГБ / %.2f ГиБ",b/1e9,b/1073741824.0);}
@@ -67,7 +103,14 @@ public class MainActivity extends Activity {
    return "Сброс кэша 0x35 отклонён ("+sense+"). Проверка чтения продолжена; сохранность после отключения питания не подтверждена.";
   }
  }
- void runProbe(Bot bot)throws Exception{
+ static class Probe{long safe;int sector;boolean bad;String report;Probe(long a,int b,boolean c,String d){safe=a;sector=b;bad=c;report=d;}}
+ int askPlan(Probe p,int auto)throws InterruptedException{
+  final CountDownLatch latch=new CountDownLatch(1);final int[] result={-1};
+  runOnUiThread(()->{String[] items=p.safe>=12L*1073741824L?new String[]{"Авто: "+(auto==0?"только FAT32":auto+" ГиБ RAW"),"Весь объём FAT32 (sysMMC)","Компактная emuMMC: 5 ГиБ RAW"}:new String[]{"Авто: только FAT32","Весь объём FAT32 (sysMMC)"};
+   new AlertDialog.Builder(this).setTitle("Разметка: "+gb(p.safe)).setItems(items,(d,w)->{result[0]=w;latch.countDown();}).setNegativeButton("Отмена",(d,w)->latch.countDown()).setOnCancelListener(d->latch.countDown()).show();});
+  if(!latch.await(5,TimeUnit.MINUTES))return -1;return result[0];
+ }
+ Probe runProbe(Bot bot)throws Exception{
   byte[] cap=bot.cmd(new byte[]{0x25,0,0,0,0,0,0,0,0,0},new byte[8],true);
   ByteBuffer bb=ByteBuffer.wrap(cap).order(ByteOrder.BIG_ENDIAN); long last=Integer.toUnsignedLong(bb.getInt());int sector=bb.getInt();
   if(last==0xffffffffL||sector<512||sector>4096||(sector&(sector-1))!=0)throw new IOException("Неподдерживаемая геометрия READ CAPACITY(10)");
@@ -111,7 +154,9 @@ public class MainActivity extends Activity {
    else s+="\nПервый несовпавший адрес: "+gb(firstBad*sector)+".";
    s+=detail;
   }else s+="\nВыборочная проверка пройдена. Подлинность всей ёмкости НЕ доказана: требуется полный тест.";
-  say(s+"\n\nТестовые записи не восстановлены. Переподключите и отформатируйте карту перед использованием.");
+  long safe=0; if(bad==0)safe=(size-16L*1024*1024)/(1024*1024)*(1024*1024); else if(lastGoodBefore>0)safe=(lastGoodBefore*sector/1073741824L)*1073741824L;
+  if(safe>0)s+="\nПредлагаемый предел разделов: "+gb(safe)+" (по выборочной проверке).";
+  say(s+"\n\nТестовые записи не восстановлены. Переподключите и отформатируйте карту перед использованием.");return new Probe(safe,sector,bad>0,s);
  }
  static class ScsiFailure extends IOException{
   ScsiFailure(int op,int res){super("SCSI 0x"+Integer.toHexString(op)+" status 1 residue "+res);}

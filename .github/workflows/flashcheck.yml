@@ -17,6 +17,30 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Test FAT32 image with independent tools
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dosfstools mtools
+          mkdir -p testclasses fixture/atmosphere fixture/bootloader/sys
+          printf 'package3' > fixture/atmosphere/package3
+          printf 'ini' > fixture/bootloader/hekate_ipl.ini
+          printf 'nyx' > fixture/bootloader/sys/nyx.bin
+          printf 'test long name' > 'fixture/Long file name.txt'
+          touch fixture/empty.txt
+          (cd fixture && zip -qr ../fixture.zip .)
+          javac -encoding UTF-8 -d testclasses src/Fat32.java
+          java -cp testclasses ru.flashcheck.otg.Fat32 test.img fixture.zip 15 5
+          python3 -c 'import struct; b=open("test.img","rb").read(512); assert b[450]==12 and b[466]==224; print(struct.unpack_from("<II",b,454),struct.unpack_from("<II",b,470))'
+          mdir -i test.img@@16777216 ::
+          mcopy -i test.img@@16777216 '::/Long file name.txt' extracted.txt
+          cmp 'fixture/Long file name.txt' extracted.txt
+          mcopy -i test.img@@16777216 '::/atmosphere/package3' extracted-package3
+          cmp fixture/atmosphere/package3 extracted-package3
+          # Expose the FAT partition to fsck through a sparse copy.
+          python3 -c 'import struct; f=open("test.img","rb"); b=f.read(512); a,n=struct.unpack_from("<II",b,454); o=open("fat.img","wb"); o.truncate(n*512); f.seek(a*512); o.write(f.read(32*1024*1024))'
+          fsck.fat -vn fat.img
       - name: Build signed APK
         shell: bash
         run: |
@@ -28,7 +52,7 @@ jobs:
           bt="$sdk/build-tools/35.0.0"
           jar="$sdk/platforms/android-35/android.jar"
           mkdir -p classes dex dist
-          javac -encoding UTF-8 --release 8 -classpath "$jar" -d classes src/MainActivity.java
+          javac -encoding UTF-8 --release 8 -classpath "$jar" -d classes src/MainActivity.java src/Fat32.java
           jar cf classes.jar -C classes .
           "$bt/d8" --lib "$jar" --min-api 23 --output dex classes.jar
           "$bt/aapt" package -f -M AndroidManifest.xml -I "$jar" -F unsigned.apk
