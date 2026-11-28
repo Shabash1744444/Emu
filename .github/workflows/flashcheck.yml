@@ -1,0 +1,39 @@
+name: FlashCheck Android APK
+on:
+  push:
+    branches: [flashcheck-android]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build signed APK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sdk="${ANDROID_HOME:?}"
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          bt="$sdk/build-tools/35.0.0"
+          jar="$sdk/platforms/android-35/android.jar"
+          mkdir -p classes dex dist
+          javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$jar" -d classes src/MainActivity.java
+          jar cf classes.jar -C classes .
+          "$bt/d8" --lib "$jar" --min-api 23 --output dex classes.jar
+          "$bt/aapt" package -f -M AndroidManifest.xml -I "$jar" -F unsigned.apk
+          zip -j unsigned.apk dex/classes.dex
+          "$bt/zipalign" -f 4 unsigned.apk aligned.apk
+          keytool -genkeypair -keystore debug.jks -storepass android -keypass android -alias flashcheck -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=FlashCheck Debug'
+          "$bt/apksigner" sign --ks debug.jks --ks-pass pass:android --key-pass pass:android --out dist/FlashCheck-OTG.apk aligned.apk
+          "$bt/apksigner" verify --verbose dist/FlashCheck-OTG.apk
+          unzip -t dist/FlashCheck-OTG.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlashCheck-OTG-APK
+          path: dist/FlashCheck-OTG.apk
